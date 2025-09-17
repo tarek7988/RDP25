@@ -1,0 +1,52 @@
+name: deploy-rdp-to-do
+
+on:
+  workflow_dispatch:
+
+jobs:
+  create-droplet:
+    runs-on: ubuntu-latest
+    env:
+      DO_TOKEN: ${{ secrets.DO_TOKEN }}
+      SSH_PUB_KEY: ${{ secrets.SSH_PUB_KEY }}
+      RDP_USER: ${{ secrets.RDP_USER }}
+      RDP_PASS: ${{ secrets.RDP_PASS }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install doctl
+        run: |
+          curl -sL https://github.com/digitalocean/doctl/releases/latest/download/doctl-$(uname -s)-amd64.tar.gz -o doctl.tar.gz
+          tar xf doctl.tar.gz
+          sudo mv doctl /usr/local/bin/
+
+      - name: Authenticate doctl
+        run: |
+          doctl auth init -t "$DO_TOKEN"
+
+      - name: Create droplet with cloud-init (Ubuntu 22.04)
+        id: create
+        run: |
+          cat > cloud-init-userdata.txt <<'EOF'
+          #cloud-config
+          runcmd:
+            - [ bash, -lc, "curl -sSL 'https://raw.githubusercontent.com/${{ github.repository }}/main/bootstrap.sh' -o /tmp/bootstrap.sh && chmod +x /tmp/bootstrap.sh && /tmp/bootstrap.sh '${RDP_USER}' '${RDP_PASS}'" ]
+          EOF
+
+          # Create droplet (change region/size/image as you like)
+          doctl compute droplet create github-rdp-$(date +%s) \
+            --size s-1vcpu-1gb \
+            --image ubuntu-22-04-x64 \
+            --region nyc1 \
+            --ssh-keys "$(echo $SSH_PUB_KEY)" \
+            --user-data-file cloud-init-userdata.txt \
+            --wait \
+            --format ID,Name,PublicIPv4 \
+            --no-header > droplet_info.txt
+
+          cat droplet_info.txt
+      - name: Output droplet IP
+        run: |
+          awk '{print "Droplet info: "$0}' droplet_info.txt
+          echo "::notice ::Copy the Public IP from above and use it to RDP (port 3389)."
